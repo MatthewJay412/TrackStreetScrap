@@ -18,6 +18,7 @@ This grabs fresh pricing/violation data straight from TrackStreet's website (way
 |---|---|
 | `config.py` | All the settings — credentials, folder paths, brand names, timeouts. Reads from `.env`. |
 | `trackstreet_sync.py` | **The real script.** This is what you actually run, and what gets scheduled. |
+| `tableau_publish.py` | Turns the finished CSV into a Tableau extract (`.hyper`) and publishes it to Tableau Cloud. Runs automatically at the end of every run; you can also run it on its own. |
 | `debug_explore.py` | A helper for poking around TrackStreet's site and finding selectors, if the UI ever changes and something breaks. |
 | `check_data_patterns.py` | A one-off tool we used to sanity-check the real data (prices, dates, UPCs) before writing the cleaning logic. Not part of the regular run, but handy if you ever want to re-check the data. |
 | `debug_export_timing.py` | Another one-off — this is what we used to figure out why exports needed multiple clicks. Probably won't need it again, but it's here. |
@@ -92,10 +93,47 @@ TrackStreet occasionally asks you to verify your device by email, and remembers 
 - **Setup (one time):** put the Gmail address and a Google **App Password** in `.env` as `GMAIL_ADDRESS` / `GMAIL_APP_PASSWORD`. The normal Gmail password won't work over IMAP. To make an App Password, turn on 2-Step Verification for that Gmail account, then go to https://myaccount.google.com/apppasswords
 - If it still can't get through (wrong app password, IMAP blocked by the network, codes rejected), it fails that run and emails you; the log says which. The manual fallback still works: run `debug_explore.py` once, by hand, with a visible browser, and click through the verification yourself
 
+## Publishing to Tableau Cloud
+
+At the end of every run, once the CSV is written, `tableau_publish.py` turns it into a Tableau extract (`.hyper`) and publishes it to the **Zurn / Business Unit / Brass / Development** project on Tableau Cloud (mode: Overwrite). No Tableau Bridge needed. Column names come straight from the CSV header, unchanged; prices, `Date/Time` and the Yes/No columns go up as real numbers, dates and true/false, and everything else (including UPC, so leading zeros survive) as text.
+
+It stays switched off until the four settings below exist, so the hourly run behaves exactly as before until you set them.
+
+**One-time setup:**
+
+1. **Packages** (no admin needed). Install into the Python Task Scheduler actually runs, and the `.venv` your terminal uses:
+   ```
+   %LOCALAPPDATA%\Python\pythoncore-3.14-64\python.exe -m pip install --user -r requirements.txt
+   .venv\Scripts\python.exe -m pip install -r requirements.txt
+   ```
+2. **Personal Access Token:** in Tableau Cloud, click your profile picture → **My Account Settings** → **Personal Access Tokens** → create one named e.g. `trackstreet-sync`. Copy the secret right away — Tableau only shows it once. Use this token *only* for this script: signing in with a token ends any other session using the same token, so sharing it with another tool makes the two knock each other out.
+3. **Save the settings as Windows user environment variables.** In a **Command Prompt** (not PowerShell), run each line with your own values. `setx` saves to *your* account only — no admin needed:
+   ```
+   setx TABLEAU_SERVER_URL "https://YOUR-POD.online.tableau.com"
+   setx TABLEAU_SITE "YOUR-SITE"
+   setx TABLEAU_PAT_NAME "trackstreet-sync"
+   setx TABLEAU_PAT_SECRET "PASTE-THE-SECRET-HERE"
+   ```
+   Both values are in the address bar when you're on Tableau Cloud: `https://YOUR-POD.online.tableau.com/#/site/YOUR-SITE/home`. (Pasting the whole address into `TABLEAU_SERVER_URL` also works.) Prefer not to type the secret into a command? Press Start, type **"Edit environment variables for your account"**, and add the same four names there.
+4. **Sign out of Windows and back in.** Saved variables only reach programs started afterwards — including Task Scheduler's runs and VS Code.
+
+**Test before going live.** Publishing *overwrites*, so it starts out pointed at a separate data source, `trackstreet_combined_TEST` — the one your dashboards use is never touched until you switch. To publish the CSV that's already on disk, without re-scraping TrackStreet:
+```
+python tableau_publish.py
+```
+Success ends with `RESULT: SUCCESS | rows=…`. Then in Tableau Cloud → **Development**, open `trackstreet_combined_TEST` and compare it with `trackstreet_combined`: same field names, same types (`#` number, calendar date, `T|F` boolean, `Abc` text — check **UPC** especially), and the row count. If the current data source has **calculated fields, renamed fields, folders or hierarchies built into it** (rather than in the workbooks), note them down: publishing a bare extract replaces the whole data source, so those would have to be rebuilt.
+
+**Going live:** change one line in `.env` to `TABLEAU_DATASOURCE_NAME=trackstreet_combined`. The next run overwrites the real one. Delete `trackstreet_combined_TEST` from Tableau Cloud whenever you like.
+
+**When the token expires** — the most likely long-term failure (tokens expire after a maximum lifetime your Tableau admin sets, and also after going unused for a while). The CSV keeps updating, but Tableau stops getting new data; runs end with exit code `4`, the alert email subject starts with **"ACTION NEEDED: Tableau token expired"**, and the log shows `!!! TABLEAU SIGN-IN FAILED !!!`. Fix: make a new token (step 2), save it with `setx` (step 3), sign out and back in, run `python tableau_publish.py` once to confirm.
+
+Other settings, all in `.env`: `TABLEAU_PROJECT` (default `Zurn/Business Unit/Brass/Development` — a full path, because several business units have their own `Development`), and `TABLEAU_PROJECT_ID`, only needed if the path still matches more than one project — the error message lists the paths and ids to choose from.
+
 ## Reading the results of a run
 
-- **Exit code** (shows up in Task Scheduler as "Last Run Result"): `0` = everything worked, `1` = something failed hard (bad login, everything failed), `2` = partial success (file was written, but one or more brands got skipped), `3` = skipped because another run was already in progress.
+- **Exit code** (shows up in Task Scheduler as "Last Run Result"): `0` = everything worked, `1` = something failed hard (bad login, everything failed), `2` = partial success (file was written, but one or more brands got skipped), `3` = skipped because another run was already in progress, `4` = the file was written, but publishing it to Tableau Cloud failed.
 - **`logs/trackstreet_sync.log`** — the detailed log of a normal run.
+- **`logs/tableau_publish.log`** — one `RESULT:` line per publish (time, SUCCESS/FAILURE, rows, error), plus the details.
 - **`logs/failure_screenshots/`** — a picture of exactly what went wrong, if something did.
 - **`logs/bat_output.log`** — only has content if something crashed *before* the script's own logging even started (like a broken Python install). Should normally be empty.
 
@@ -105,13 +143,14 @@ TrackStreet occasionally asks you to verify your device by email, and remembers 
 - **Proxy blocks the Chromium download**: set `BROWSER_CHANNEL=msedge` in `.env` to drive the Edge that's already on the machine instead of downloading a new browser.
 - **Selectors break after a TrackStreet update**: run `debug_explore.py`, use the Inspector's "Pick locator" tool, find what changed, update `config.py`/`trackstreet_sync.py` to match.
 - **Task Scheduler won't let you create a task**: that's usually a Group Policy thing your IT team controls, not something wrong with the script.
+- **Tableau publish says "certificate problem"**: the company network inspects HTTPS traffic. `tableau_publish.py` already handles this with the `truststore` package (Python trusts whatever certificates Windows trusts), so seeing it means the company's certificate isn't in Windows' own store on that machine either — an IT question. Never "fix" it by turning certificate checks off: that would expose the token.
 
 ## What's actually still left to do
 
 1. Move this whole folder to the Windows machine
 2. Redo the Python setup there (see above) and get through the email verification once, on that machine
 3. Set up Task Scheduler pointed at `run_sync.bat`
-4. Hand the final CSV path off to whoever has Tableau Creator access, so they can wire it up as a data source
-5. If it's Tableau Cloud (not Server), that also needs Tableau Bridge set up on an always-on machine — separate conversation with whoever manages that
+4. Set up Tableau publishing and test it against `trackstreet_combined_TEST` (see "Publishing to Tableau Cloud") — this replaces the old plan of Tableau Bridge reading the CSV
+5. Once the test data source checks out, switch `TABLEAU_DATASOURCE_NAME` to `trackstreet_combined`
 
 

@@ -20,6 +20,9 @@ Exit codes (visible in Task Scheduler's "Last Run Result" column):
     0 = full success, all brands exported and combined
     1 = hard failure (bad config, login failed, or all exports failed)
     2 = partial success -- file was written, but 1+ brands were skipped
+    3 = skipped -- another run was already in progress
+    4 = file was written, but publishing it to Tableau Cloud failed
+        (see logs/tableau_publish.log)
 """
 
 import atexit
@@ -43,6 +46,7 @@ import pandas as pd
 from playwright.sync_api import sync_playwright
 
 import config
+import tableau_publish
 
 logger = logging.getLogger("trackstreet_sync")
 
@@ -891,6 +895,20 @@ def run():
         send_alert("Combine/write failed", f"{exc}\n\nRecent log:\n{tail_log()}")
         sys.exit(1)
 
+    # Publish even after a partial success: the CSV on disk already has
+    # those brands missing, and Tableau should match it.
+    publish_failed = False
+    try:
+        tableau_publish.publish(config.OUTPUT_PATH)
+    except tableau_publish.PublishError as exc:
+        publish_failed = True  # the reason is already logged
+        send_alert(
+            exc.alert_subject,
+            f"{exc}\n\nThe CSV itself was written fine ({config.OUTPUT_PATH}) -- only the "
+            f"Tableau Cloud upload failed, so Tableau still shows the last successful "
+            f"publish.\n\nRecent log:\n{tail_log()}",
+        )
+
     if failed_brands:
         msg = (
             f"Sync completed but {len(failed_brands)} brand(s) failed and were "
@@ -898,7 +916,10 @@ def run():
         )
         logger.warning(msg)
         send_alert("Partial success -- some brands missing", f"{msg}\n\nRecent log:\n{tail_log()}")
-        sys.exit(2)  # distinct from 0 (full success) and 1 (hard failure) in Task Scheduler's history
+        # 4 outranks 2: stale data in Tableau is the bigger problem.
+        sys.exit(4 if publish_failed else 2)  # distinct from 0 (full success) and 1 (hard failure) in Task Scheduler's history
+    elif publish_failed:
+        sys.exit(4)
     else:
         logger.info("=== TrackStreet sync completed successfully ===")
 

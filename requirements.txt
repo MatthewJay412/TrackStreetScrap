@@ -3,3 +3,6 @@ pandas>=2.0
 python-dotenv>=1.0
 openpyxl>=3.1
 xlrd>=2.0
+tableauhyperapi>=0.0.26784
+tableauserverclient>=0.41
+truststore>=0.10

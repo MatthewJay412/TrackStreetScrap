@@ -150,6 +150,30 @@ SMTP_USE_TLS = os.getenv("SMTP_USE_TLS", "true").lower() != "false"
 ALERT_FROM = os.getenv("ALERT_FROM", "trackstreet-sync@yourcompany.com")
 ALERT_TO = [addr.strip() for addr in os.getenv("ALERT_TO", "").split(",") if addr.strip()]
 
+# --- Tableau Cloud publish ------------------------------------------------
+# After each run, tableau_publish.py turns the CSV into a .hyper extract and
+# publishes it to Tableau Cloud. These four are Windows *user* environment
+# variables, set once with setx (see README "Publishing to Tableau Cloud"),
+# not .env -- so the token secret never sits in this project folder. Leave
+# all four unset to skip publishing entirely.
+TABLEAU_SERVER_URL = (os.getenv("TABLEAU_SERVER_URL") or "").strip() or None  # e.g. https://prod-useast-b.online.tableau.com
+TABLEAU_SITE = (os.getenv("TABLEAU_SITE") or "").strip() or None              # the part after /site/ in the browser address
+TABLEAU_PAT_NAME = (os.getenv("TABLEAU_PAT_NAME") or "").strip() or None
+TABLEAU_PAT_SECRET = (os.getenv("TABLEAU_PAT_SECRET") or "").strip() or None
+
+# Where to publish. These aren't secret, so they're ordinary .env settings.
+# The data source name deliberately defaults to a separate _TEST copy, so
+# publishing can be checked in Tableau Cloud without touching the data
+# source dashboards use. To go live, set this in .env:
+#     TABLEAU_DATASOURCE_NAME=trackstreet_combined
+# A name or a path through nested projects -- several business units have
+# their own "Development", so the full path is the safe choice.
+TABLEAU_PROJECT = (os.getenv("TABLEAU_PROJECT") or "").strip() or "Zurn/Business Unit/Brass/Development"
+TABLEAU_DATASOURCE_NAME = (os.getenv("TABLEAU_DATASOURCE_NAME") or "").strip() or "trackstreet_combined_TEST"
+# Only needed if TABLEAU_PROJECT still matches more than one project -- the
+# publish error lists the matching paths and ids to pick from.
+TABLEAU_PROJECT_ID = (os.getenv("TABLEAU_PROJECT_ID") or "").strip() or None
+
 # --- Brands --------------------------------------------------------------
 # Real TrackStreet brand names. The brand-switcher dropdown's option text
 # matches these exactly, so no per-brand selector is needed -- the export
